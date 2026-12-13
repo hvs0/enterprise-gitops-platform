@@ -196,7 +196,8 @@ create / delete / secrets get / pods/exec checks are all "no".
 
 ## 8. Status API security (branches, not merged or applied)
 
-- `feature/k8s-status-api-auth`, commit `a1ec797`: origin-secret header check (403), API key in constant time (401), fail-closed (503), per-client rate limit (429 with Retry-After). `tests/test_dashboard_api_access.py`: 14 passed in 3.99 s.
+- `feature/k8s-status-api-auth`, commit `a1ec797`: origin-secret header check (403), API key in constant time (401), fail-closed (503), rate limit per key (429 with Retry-After). Based on an older `main`; it lacks PR #3 and #4.
+- `feature/completion-audit`, commit `ff86e89`: the same change cherry-picked onto current `main`, plus: invalid `RATE_LIMIT_PER_MINUTE` fails closed (503, was a 500 or IndexError), Kubernetes API unreachable returns 502 (was an unhandled 500), missing ServiceAccount token returns 503. `tests/test_dashboard_api_access.py`: 19 passed in 7.97 s (Python 3.12.10, fastapi 0.136.0, pytest 8.3.4). Kubernetes calls are stubbed; no cluster was used.
 - `feature/k8s-status-origin-sg` in aws-infrastructure-automation, commit `5e66bcb`: one ingress rule for TCP 8080 from prefix list `pl-31a34658` (`com.amazonaws.global.cloudfront.origin-facing`).
   `terraform plan`: 0 to add, 1 to change (`aws_security_group.app`, in place), 0 to destroy, 0 replace. Not applied.
 
@@ -205,6 +206,9 @@ create / delete / secrets get / pods/exec checks are all "no".
 - The EC2 host has 1 GB RAM and was swapping heavily (749 MB of the 2 GB swap in use). Any extra proxy or NodePort for the status API needs approval for memory impact first.
 - The EC2 k3s cluster is not ArgoCD-managed. Drift from `main` is possible until someone reapplies the chart.
 - Residual CKV_K8S_35: DATABASE_URL is an env var, not a file.
+- Status API origin secret: the manifest serves plain HTTP on 8080. `X-Origin-Verify` is only confidential if the CloudFront-to-origin hop uses TLS. It does not today.
+- Status API key: a browser page cannot keep `X-API-Key` secret. A public page needs a different design (for example, a server-side proxy). No frontend exists in this repository.
+- The `dashboard-api` Deployment on EC2 (if still running the pre-auth image) will not start with the auth manifest until the `dashboard-api-auth` Secret exists. Applying it is an EC2 change and was not done here.
 - kind has leftover `orders-loadgen-*` pods that this work did not create. They are not part of the chart.
 - The kind orders-api image is `orders-api:local`, so the chart's image can drift from ECR on EC2.
 - Egress NetworkPolicy and EC2 NetworkPolicy enforcement are untested.

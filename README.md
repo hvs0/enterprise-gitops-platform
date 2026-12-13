@@ -56,12 +56,25 @@ No Role or RoleBinding exists for this ServiceAccount, and no ServiceAccount has
 
 A public status API through CloudFront is planned but not built or deployed:
 
-- Branch `feature/k8s-status-api-auth` (commit `a1ec797`, not merged) adds an origin-secret check
-  (`X-Origin-Verify`), per-client API keys in constant time, fail-closed on missing config, and
-  a per-client rate limit returning 429. `main` has none of these checks.
+- `main` has no access control on the status API. The access checks are on branch
+  `feature/completion-audit`, which carries commit `ff86e89` (the same change as `a1ec797` on
+  `feature/k8s-status-api-auth`, cherry-picked onto `main`). Neither branch is merged.
+- The access checks, all verified by `tests/test_dashboard_api_access.py` (19 tests, stubbed Kubernetes call):
+  - `X-Origin-Verify` must match `ORIGIN_VERIFY_SECRET`, else 403.
+  - `X-API-Key` must match `DASHBOARD_API_KEY` (constant-time compare), else 401.
+  - Unset secrets or an invalid `RATE_LIMIT_PER_MINUTE` fail closed with 503.
+  - Per key, `RATE_LIMIT_PER_MINUTE` requests per 60 s, else 429 with `Retry-After`.
+  - Kubernetes API unreachable returns 502. No ServiceAccount token returns 503.
 - Branch `feature/k8s-status-origin-sg` in `aws-infrastructure-automation` (commit `5e66bcb`, not
   applied) adds an ingress rule for TCP 8080 from the CloudFront origin-facing prefix list only.
-- Until both are merged and applied, nothing about the status API is reachable from the internet.
+- Open blockers before any public use:
+  - The origin serves plain HTTP on 8080. `X-Origin-Verify` would cross the internet in clear text
+    unless the CloudFront-to-origin path uses TLS. The manifest has no TLS.
+  - A browser page cannot keep `X-API-Key` secret, so this key scheme cannot back a public page.
+    The public path needs a different design (for example, a server-side proxy that holds the key,
+    which the 1 GB host has not been sized for).
+  - There is no frontend in this repository, and none has been built.
+- Until those are resolved and applied, nothing about the status API is reachable from the internet.
 
 ## Deploy steps
 
@@ -92,8 +105,15 @@ Endpoints: `GET /api/health`, `/api/nodes`, `/api/namespaces`, `/api/workloads`.
 bash tests/validate_chart.sh     # helm lint, helm template, kubeconform --strict, pytest
 ```
 
-Access tests for the status API (on branch `feature/k8s-status-api-auth`):
-`python -m pytest tests/test_dashboard_api_access.py`.
+Status API tests (on branch `feature/completion-audit`; need `dashboard-api/requirements.txt` and pytest):
+
+```bash
+python -m pip install -r dashboard-api/requirements.txt pytest==8.3.4 pyyaml
+python -m pytest tests/test_dashboard_api_access.py -q     # 19 passed (2026-12-14)
+```
+
+The test file does not need a cluster. The Kubernetes call is stubbed, except in the two error-path
+tests, which use a missing token file and an unreachable client.
 
 ## Memory
 

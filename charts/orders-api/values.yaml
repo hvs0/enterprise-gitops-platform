@@ -1,7 +1,7 @@
 # Namespace for all resources; must match the ArgoCD Application destination.
 namespace: orders
 
-replicaCount: 4
+replicaCount: 3
 
 image:
   repository: orders-api

@@ -75,6 +75,21 @@ spec:
           ports:
             - name: http
               containerPort: 8080
+          # Secret dashboard-api-auth is created outside git (keys: api-key, origin-verify).
+          # The app refuses every request to /api/* while either value is missing.
+          env:
+            - name: DASHBOARD_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: dashboard-api-auth
+                  key: api-key
+            - name: ORIGIN_VERIFY_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: dashboard-api-auth
+                  key: origin-verify
+            - name: RATE_LIMIT_PER_MINUTE
+              value: "60"
           readinessProbe:
             httpGet:
               path: /api/health

@@ -1,5 +1,8 @@
 ﻿FROM python:3.12-slim
 
+# Apply OS security updates at build time (Trivy gate: HIGH/CRITICAL fixed CVEs must be 0).
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DATABASE_PATH=/data/orders.db
 

@@ -1,3 +1,6 @@
+# Namespace for all resources; must match the ArgoCD Application destination.
+namespace: orders
+
 replicaCount: 3
 
 image:

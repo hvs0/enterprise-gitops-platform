@@ -1,0 +1,21 @@
+replicaCount: 2
+
+image:
+  repository: orders-api
+  tag: local
+  pullPolicy: IfNotPresent
+
+service:
+  port: 80
+  targetPort: 8000
+
+# Name of a Secret (created outside git) that holds DATABASE_URL.
+databaseSecretName: orders-api-db
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

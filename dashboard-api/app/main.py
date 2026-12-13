@@ -6,14 +6,28 @@ ServiceAccount. Only GET routes are defined, and the ServiceAccount's RBAC
 The API is cluster-internal: it is exposed through a ClusterIP Service only.
 """
 
+import hashlib
+import hmac
+import os
+import threading
+import time
+from collections import defaultdict, deque
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 
 SA_DIR = Path("/var/run/secrets/kubernetes.io/serviceaccount")
 API_BASE = "https://kubernetes.default.svc"
 TIMEOUT_SECONDS = 10.0
+
+# Access control for every /api route except /api/health.
+# DASHBOARD_API_KEY: per-client API key (Kubernetes Secret, compared in constant time).
+# ORIGIN_VERIFY_SECRET: shared secret that CloudFront adds as X-Origin-Verify. Requests
+# without it are rejected before the key is checked. Both fail closed when unset.
+ORIGIN_HEADER = "x-origin-verify"
+API_KEY_HEADER = "x-api-key"
+RATE_LIMIT_WINDOW_SECONDS = 60.0
 
 # Interactive docs and the OpenAPI schema are off so only the four endpoints below are served.
 app = FastAPI(
@@ -25,6 +39,63 @@ app = FastAPI(
 )
 
 _client: httpx.Client | None = None
+
+
+def _digest(value: str) -> bytes:
+    return hashlib.sha256(value.encode("utf-8")).digest()
+
+
+def _matches(provided: str, expected: str) -> bool:
+    # Compare fixed-length SHA-256 digests so the comparison time does not depend on the secret.
+    return hmac.compare_digest(_digest(provided), _digest(expected))
+
+
+class _SlidingWindowLimiter:
+    """Per-client request limit: at most `limit` requests in any 60 second window."""
+
+    def __init__(self) -> None:
+        self._hits: dict[str, deque[float]] = defaultdict(deque)
+        self._lock = threading.Lock()
+
+    def check(self, client_id: str, limit: int) -> float | None:
+        """Return None if allowed, otherwise the seconds to wait before retrying."""
+        now = time.monotonic()
+        with self._lock:
+            hits = self._hits[client_id]
+            while hits and now - hits[0] >= RATE_LIMIT_WINDOW_SECONDS:
+                hits.popleft()
+            if len(hits) >= limit:
+                return RATE_LIMIT_WINDOW_SECONDS - (now - hits[0])
+            hits.append(now)
+            return None
+
+
+_limiter = _SlidingWindowLimiter()
+
+
+def require_access(request: Request) -> None:
+    expected_key = os.environ.get("DASHBOARD_API_KEY", "")
+    expected_origin = os.environ.get("ORIGIN_VERIFY_SECRET", "")
+    if not expected_key or not expected_origin:
+        # Misconfiguration must never open the API.
+        raise HTTPException(status_code=503, detail="access control is not configured")
+
+    if not _matches(request.headers.get(ORIGIN_HEADER, ""), expected_origin):
+        raise HTTPException(status_code=403, detail="origin verification failed")
+
+    provided_key = request.headers.get(API_KEY_HEADER, "")
+    if not _matches(provided_key, expected_key):
+        raise HTTPException(status_code=401, detail="invalid or missing API key")
+
+    limit = int(os.environ.get("RATE_LIMIT_PER_MINUTE", "60"))
+    # Identify the client by a digest of its key, never by the key itself.
+    retry_after = _limiter.check(hashlib.sha256(provided_key.encode()).hexdigest(), limit)
+    if retry_after is not None:
+        raise HTTPException(
+            status_code=429,
+            detail="rate limit exceeded",
+            headers={"Retry-After": str(int(retry_after) + 1)},
+        )
 
 
 def _kube_client() -> httpx.Client:
@@ -117,13 +188,13 @@ def health() -> dict:
     return {"status": "ok"}
 
 
-@app.get("/api/nodes")
+@app.get("/api/nodes", dependencies=[Depends(require_access)])
 def nodes() -> dict:
     items = _kube_get("/api/v1/nodes")["items"]
     return {"items": [_node_summary(n) for n in items]}
 
 
-@app.get("/api/namespaces")
+@app.get("/api/namespaces", dependencies=[Depends(require_access)])
 def namespaces() -> dict:
     items = _kube_get("/api/v1/namespaces")["items"]
     return {
@@ -134,7 +205,7 @@ def namespaces() -> dict:
     }
 
 
-@app.get("/api/workloads")
+@app.get("/api/workloads", dependencies=[Depends(require_access)])
 def workloads() -> dict:
     deployments = _kube_get("/apis/apps/v1/deployments")["items"]
     pods = _kube_get("/api/v1/pods")["items"]

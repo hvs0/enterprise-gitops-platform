@@ -1,0 +1,11 @@
+# Single-node k3s on the 1 GB EC2 instance (see README, "k3s single node").
+# The image repository is passed at install time with --set image.repository=<ECR URI>
+# so the AWS account ID is not stored in git.
+replicaCount: 1
+
+image:
+  tag: ec2-1.0.1
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: ecr-pull

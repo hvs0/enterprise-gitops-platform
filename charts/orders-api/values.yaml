@@ -15,6 +15,9 @@ service:
 # Name of a Secret (created outside git) that holds DATABASE_URL.
 databaseSecretName: orders-api-db
 
+# Optional pull secrets for private registries (e.g. ECR on k3s). Empty by default.
+imagePullSecrets: []
+
 resources:
   requests:
     cpu: 100m

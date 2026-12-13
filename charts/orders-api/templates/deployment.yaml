@@ -30,6 +30,17 @@ spec:
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      # Prefer spreading replicas across nodes. Preferred (not required) so a single-node
+      # cluster (kind, k3s on one EC2 instance) still schedules every replica.
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app: {{ .Chart.Name }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001

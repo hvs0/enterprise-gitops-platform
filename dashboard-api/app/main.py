@@ -2,7 +2,7 @@
 
 Reads nodes, namespaces, pods, deployments and services through the in-cluster
 ServiceAccount. Only GET routes are defined, and the ServiceAccount's RBAC
-(k8s/rbac.yaml) grants only get/list/watch on the five resources used here.
+(k8s/dashboard-api.yaml) grants only get/list/watch on the five resources used here.
 The API is cluster-internal: it is exposed through a ClusterIP Service only.
 """
 
@@ -87,7 +87,13 @@ def require_access(request: Request) -> None:
     if not _matches(provided_key, expected_key):
         raise HTTPException(status_code=401, detail="invalid or missing API key")
 
-    limit = int(os.environ.get("RATE_LIMIT_PER_MINUTE", "60"))
+    try:
+        limit = int(os.environ.get("RATE_LIMIT_PER_MINUTE", "60"))
+    except ValueError:
+        limit = 0
+    if limit < 1:
+        # A bad limit is a misconfiguration: fail closed rather than crash or allow everything.
+        raise HTTPException(status_code=503, detail="access control is not configured")
     # Identify the client by a digest of its key, never by the key itself.
     retry_after = _limiter.check(hashlib.sha256(provided_key.encode()).hexdigest(), limit)
     if retry_after is not None:
@@ -111,8 +117,19 @@ def _kube_client() -> httpx.Client:
 
 def _kube_get(path: str) -> dict:
     # Read the token on each call: projected service account tokens rotate.
-    token = (SA_DIR / "token").read_text().strip()
-    resp = _kube_client().get(path, headers={"Authorization": f"Bearer {token}"})
+    try:
+        token = (SA_DIR / "token").read_text().strip()
+    except OSError:
+        # Not running in a pod with the ServiceAccount mounted: no cluster data is available.
+        raise HTTPException(status_code=503, detail="kubernetes service account token not found") from None
+    try:
+        resp = _kube_client().get(path, headers={"Authorization": f"Bearer {token}"})
+    except httpx.HTTPError as exc:
+        # Unreachable or timed-out API server: report it as an upstream failure, not a crash.
+        raise HTTPException(
+            status_code=502,
+            detail=f"kubernetes API unreachable: {type(exc).__name__}",
+        ) from None
     if resp.status_code != 200:
         raise HTTPException(
             status_code=502,

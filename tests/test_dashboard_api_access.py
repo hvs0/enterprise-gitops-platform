@@ -96,3 +96,39 @@ def test_rate_limit_is_per_client(client, monkeypatch):
 def test_key_is_not_echoed_in_responses(client):
     resp = client.get("/api/nodes", headers={"x-api-key": "wrong", "x-origin-verify": ORIGIN})
     assert KEY not in resp.text and ORIGIN not in resp.text
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "many"])
+def test_invalid_rate_limit_config_fails_closed(client, monkeypatch, value):
+    monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", value)
+    assert client.get("/api/nodes", headers=GOOD).status_code == 503
+
+
+def test_missing_service_account_token_reports_not_connected(client, monkeypatch, tmp_path):
+    monkeypatch.undo()  # drop the stub so the real _kube_get runs
+    monkeypatch.setenv("DASHBOARD_API_KEY", KEY)
+    monkeypatch.setenv("ORIGIN_VERIFY_SECRET", ORIGIN)
+    monkeypatch.setattr(dashboard, "_limiter", dashboard._SlidingWindowLimiter())
+    monkeypatch.setattr(dashboard, "SA_DIR", tmp_path)  # no token file here
+    resp = client.get("/api/nodes", headers=GOOD)
+    assert resp.status_code == 503
+
+
+def test_unreachable_kubernetes_api_returns_502(client, monkeypatch, tmp_path):
+    import httpx
+
+    (tmp_path / "token").write_text("not-a-real-token")
+    monkeypatch.undo()  # drop the stub so the real _kube_get runs
+    monkeypatch.setenv("DASHBOARD_API_KEY", KEY)
+    monkeypatch.setenv("ORIGIN_VERIFY_SECRET", ORIGIN)
+    monkeypatch.setattr(dashboard, "_limiter", dashboard._SlidingWindowLimiter())
+    monkeypatch.setattr(dashboard, "SA_DIR", tmp_path)
+
+    class Unreachable:
+        def get(self, *args, **kwargs):
+            raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(dashboard, "_kube_client", lambda: Unreachable())
+    resp = client.get("/api/nodes", headers=GOOD)
+    assert resp.status_code == 502
+    assert "ConnectError" in resp.json()["detail"]

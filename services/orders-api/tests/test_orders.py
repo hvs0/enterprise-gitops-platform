@@ -7,6 +7,8 @@ from app.main import app
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+    # Force SQLite in tests so they never touch a real DATABASE_URL.
+    monkeypatch.setattr(db, "DATABASE_URL", None)
     monkeypatch.setattr(db, "DATABASE_PATH", str(tmp_path / "test.db"))
     with TestClient(app) as c:
         yield c

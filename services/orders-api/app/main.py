@@ -1,5 +1,4 @@
-﻿import sqlite3
-from contextlib import asynccontextmanager
+﻿from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -28,7 +27,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="orders-api", version="1.0.0", lifespan=lifespan)
 
 
-def _row_to_order(row: sqlite3.Row) -> OrderOut:
+def _row_to_order(row) -> OrderOut:
     return OrderOut(id=row["id"], item=row["item"], quantity=row["quantity"], status=row["status"])
 
 
@@ -41,10 +40,12 @@ def healthz():
 @app.post("/orders", status_code=201, response_model=OrderOut)
 def create_order(order: OrderIn):
     with db.transaction(app.state.conn) as conn:
-        cur = conn.execute(
-            "INSERT INTO orders (item, quantity) VALUES (?, ?)", (order.item, order.quantity)
-        )
-        row = conn.execute("SELECT * FROM orders WHERE id = ?", (cur.lastrowid,)).fetchone()
+        row = conn.execute(
+            db.param("INSERT INTO orders (item, quantity) VALUES (?, ?) RETURNING id"),
+            (order.item, order.quantity),
+        ).fetchone()
+        new_id = row["id"]
+        row = conn.execute(db.param("SELECT * FROM orders WHERE id = ?"), (new_id,)).fetchone()
     return _row_to_order(row)
 
 
@@ -56,7 +57,7 @@ def list_orders():
 
 @app.get("/orders/{order_id}", response_model=OrderOut)
 def get_order(order_id: int):
-    row = app.state.conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+    row = app.state.conn.execute(db.param("SELECT * FROM orders WHERE id = ?"), (order_id,)).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="order not found")
     return _row_to_order(row)

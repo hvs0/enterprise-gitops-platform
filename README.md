@@ -1,26 +1,74 @@
 # enterprise-gitops-platform
 
-GitOps assets for the orders API and a status dashboard API.
+GitOps assets for the orders API and a read-only status dashboard API. Commands and their
+outputs behind these claims are in [docs/K8S_AUDIT.md](docs/K8S_AUDIT.md).
 
-## k3s single node (free tier EC2)
+## Cluster environments
 
-The orders API also runs on one EC2 instance (t3.micro, 1 GB RAM, Ubuntu 24.04) as a single-node
-k3s cluster. The existing Docker container on port 80 is left running, so k3s runs alongside it.
+Neither cluster is managed or production. Both are small, personal test environments.
 
-Host setup (run on the instance as the `ubuntu` user, idempotent):
+| Environment | Type | Versions | Nodes | What runs | Managed by |
+|---|---|---|---|---|---|
+| `kind-gitops` | Local kind on the PC (Docker Desktop) | kind CLI v0.30.0, node `kindest/node:v1.37.0` | 1 control-plane, Ready | ArgoCD, orders-api (3 replicas), monitoring stack | ArgoCD (`orders-api` Application) |
+| EC2 k3s | Single-node k3s on one t3.micro (1 GB RAM + 2 GB swap) | k3s v1.37.3+k3s1, Ubuntu 24.04 | 1, Ready | orders-api (1 replica), dashboard-api (1 replica) | Helm (`helm upgrade --install`), not ArgoCD |
+
+The EC2 k3s cluster has no ArgoCD. ArgoCD was not installed there because the instance has
+1 GB of RAM and is already swapping. Installing it needs approval.
+
+## GitOps flow (kind only)
+
+1. A change to `charts/orders-api` is committed on a branch and merged to `main` through a PR.
+2. ArgoCD (`gitops/argocd/orders-api.yaml`) tracks `https://github.com/hvs0/enterprise-gitops-platform.git`,
+   target `main`, path `charts/orders-api`, with automated sync, prune and self-heal.
+3. ArgoCD renders the chart and applies it to namespace `orders` on the kind cluster.
+
+Proof run on 2026-12-13 (UTC): replicas 3 to 4 (merged 17:24:38Z, Synced 17:25:06Z, 4 ready at
+17:25:40Z), then a revert to 3 (merged 17:30:12Z, Synced 17:30:30Z, 3/3 ready at 17:30:31Z).
+The `orders-api` Application reports Synced and Healthy at `main`.
+
+The EC2 k3s cluster is not part of this flow. It is applied by hand with Helm using
+`charts/orders-api/values-k3s.yaml` (see below).
+
+## RBAC matrix (dashboard-api)
+
+ServiceAccount `dashboard-api/dashboard-api`, bound to ClusterRole `dashboard-api-read`.
+
+| Resource | Verbs granted | Checked with `kubectl auth can-i` (EC2 k3s) |
+|---|---|---|
+| pods, services, nodes, namespaces (core) | get, list, watch | get/list/watch: yes |
+| deployments (apps) | get, list, watch | get/list/watch: yes |
+| secrets | none | get, list: no |
+| pods/exec, pods/log | none | exec: no; log: no |
+| create / delete pods | none | no / no |
+| patch deployments, get configmaps | none | no / no |
+
+No Role or RoleBinding exists for this ServiceAccount, and no ServiceAccount has secret access.
+
+## What is NOT public
+
+- The Kubernetes API server (both clusters), ArgoCD UI and API, Prometheus, Grafana, and Alertmanager are not exposed outside the cluster or the PC.
+- The dashboard-api Service is `ClusterIP` on port 8080. No Ingress, IngressRoute, NodePort or LoadBalancer exists for it. Traefik and ServiceLB are disabled on k3s.
+- On EC2 the only public port is 80, served by the existing Docker container running orders-api. SSH is limited to the admin CIDR.
+- kind is not reachable from outside the PC.
+- The orders-api NetworkPolicy allows ingress only on TCP 8000. Enforcement was confirmed on kind (see K8S_AUDIT.md). The EC2 k3s policy is applied but its enforcement is not tested.
+
+### Status API public exposure (not done)
+
+A public status API through CloudFront is planned but not built or deployed:
+
+- Branch `feature/k8s-status-api-auth` (commit `a1ec797`, not merged) adds an origin-secret check
+  (`X-Origin-Verify`), per-client API keys in constant time, fail-closed on missing config, and
+  a per-client rate limit returning 429. `main` has none of these checks.
+- Branch `feature/k8s-status-origin-sg` in `aws-infrastructure-automation` (commit `5e66bcb`, not
+  applied) adds an ingress rule for TCP 8080 from the CloudFront origin-facing prefix list only.
+- Until both are merged and applied, nothing about the status API is reachable from the internet.
+
+## Deploy steps
+
+Orders API on EC2 k3s (run on the instance as `ubuntu`):
 
 ```bash
-bash scripts/k3s/install-host.sh
-```
-
-It creates a 2 GB persistent swap file, installs k3s with `--disable traefik --disable servicelb`
-(Traefik and ServiceLB would bind host port 80, which the Docker container already uses), copies
-the kubeconfig to `~/.kube/config` (mode 600, never committed), installs Helm 3, and adds a cron job
-that refreshes the `ecr-pull` image pull Secret every 6 hours (ECR tokens expire after 12 hours).
-
-Deploy the orders API:
-
-```bash
+bash scripts/k3s/install-host.sh          # swap, k3s (no Traefik/ServiceLB), Helm, ECR pull Secret cron
 kubectl create namespace orders
 printf '%s' "$DATABASE_URL" | bash scripts/k3s/create-db-secret.sh   # Secret orders-api-db, key DATABASE_URL
 helm upgrade --install orders-api charts/orders-api -n orders \
@@ -28,7 +76,7 @@ helm upgrade --install orders-api charts/orders-api -n orders \
   --set image.repository=<account-id>.dkr.ecr.ap-southeast-1.amazonaws.com/orders-api
 ```
 
-The dashboard status API (read-only, cluster-internal) is built on the host and imported into k3s:
+The dashboard status API (cluster-internal only, on `main` without the auth branch):
 
 ```bash
 docker build -t dashboard-api:0.1.0 dashboard-api
@@ -36,10 +84,19 @@ docker save dashboard-api:0.1.0 | sudo k3s ctr -n k8s.io images import -
 kubectl apply -f dashboard-api/k8s/dashboard-api.yaml
 ```
 
-Its endpoints are `GET /api/health`, `/api/nodes`, `/api/namespaces`, and `/api/workloads`. Its
-ServiceAccount can only get, list, and watch pods, deployments, services, nodes, and namespaces.
-It is reachable only as `http://dashboard-api.dashboard-api.svc.cluster.local:8080` inside the
-cluster. Nothing is exposed publicly yet.
+Endpoints: `GET /api/health`, `/api/nodes`, `/api/namespaces`, `/api/workloads`.
 
-Memory: 1 GB RAM plus a 2 GB swap file is tight. Under load the node swaps heavily, which is why
-the probes use a 5 s timeout. Run one replica per workload.
+## Chart checks
+
+```bash
+bash tests/validate_chart.sh     # helm lint, helm template, kubeconform --strict, pytest
+```
+
+Access tests for the status API (on branch `feature/k8s-status-api-auth`):
+`python -m pytest tests/test_dashboard_api_access.py`.
+
+## Memory
+
+1 GB RAM plus a 2 GB swap file is tight. Under load the node swaps heavily (736 MB of swap was in
+use at the last check), which is why the probes use a 5 s timeout. Run one replica per workload on
+EC2 k3s.

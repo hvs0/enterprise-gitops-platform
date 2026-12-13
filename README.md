@@ -1,5 +1,20 @@
 # enterprise-gitops-platform
 
+## Hosted dashboard
+
+No public hosted dashboard. The dashboard API runs inside the cluster (ClusterIP only) and is not exposed outside it. A public status API is planned but not built or deployed.
+
+## What it does
+
+- GitOps assets for orders-api: a Helm chart and an ArgoCD Application that deploys from this repository.
+- A read-only dashboard API (FastAPI) that reports cluster status, with no write access.
+- Test clusters are small, personal environments, not production.
+
+## Technologies
+
+Kubernetes, Helm, ArgoCD, Docker, Python, FastAPI, Uvicorn, Pydantic, PostgreSQL (psycopg), Mangum (AWS Lambda adapter), Prometheus client, pytest.
+
+
 GitOps assets for the orders API and a read-only status dashboard API. Commands and their
 outputs behind these claims are in [docs/K8S_AUDIT.md](docs/K8S_AUDIT.md).
 

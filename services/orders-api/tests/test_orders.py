@@ -18,6 +18,16 @@ def test_health_reports_database_reachable(client):
     assert client.get("/healthz").json() == {"status": "ok"}
 
 
+def test_metrics_endpoint_counts_requests(client):
+    client.get("/healthz")
+    client.post("/orders", json={"item": "metric", "quantity": 1})
+    body = client.get("/metrics").text
+    assert "orders_http_requests_total" in body
+    assert 'route="/healthz"' in body
+    assert 'route="/orders"' in body
+    assert "orders_http_request_duration_seconds_bucket" in body
+
+
 def test_create_and_fetch_order(client):
     created = client.post("/orders", json={"item": "widget", "quantity": 3})
     assert created.status_code == 201
